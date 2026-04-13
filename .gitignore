@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.contact-refinery-dev.log
+.DS_Store
