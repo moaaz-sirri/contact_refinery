@@ -6,6 +6,7 @@ import { detectColumns } from './utils/columnDetection';
 import { COUNTRY_OPTIONS } from './utils/countries';
 import { exportProcessedWorkbook } from './utils/exportWorkbook';
 import { parseContactsFile } from './utils/fileParsing';
+import { mergeParsedFiles } from './utils/multiFileMerge';
 import {
   createDefaultOutputColumnVisibility,
   mapRowsToOutputRecords,
@@ -44,8 +45,7 @@ const reorderOutputColumns = (
 
 const App = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [parsedFile, setParsedFile] = useState<FileParseResult | null>(null);
+  const [parsedFiles, setParsedFiles] = useState<FileParseResult[]>([]);
   const [processingResult, setProcessingResult] = useState<ProcessingResult | null>(null);
   const [defaultCountry, setDefaultCountry] = useState(DEFAULT_COUNTRY);
   const [groupSize, setGroupSize] = useState(DEFAULT_GROUP_SIZE);
@@ -59,9 +59,13 @@ const App = () => {
   const [outputColumnOrder, setOutputColumnOrder] = useState<OutputColumnId[]>(DEFAULT_OUTPUT_COLUMN_ORDER);
   const [draggedOutputColumnId, setDraggedOutputColumnId] = useState<OutputColumnId | null>(null);
 
+  const mergedUploadSession = useMemo(
+    () => mergeParsedFiles(parsedFiles, defaultCountry),
+    [defaultCountry, parsedFiles],
+  );
   const detectedColumns = useMemo(
-    () => (parsedFile ? detectColumns(parsedFile.headers) : null),
-    [parsedFile],
+    () => (mergedUploadSession ? detectColumns(mergedUploadSession.headers) : null),
+    [mergedUploadSession],
   );
   const orderedOutputColumns = useMemo(
     () =>
@@ -86,20 +90,52 @@ const App = () => {
     [enabledOutputColumns, processingResult],
   );
 
-  const handleFile = async (file: File) => {
+  const handleFiles = async (files: File[]) => {
+    if (files.length === 0) {
+      return;
+    }
+
     setIsParsing(true);
     setErrorMessage('');
     setProcessingResult(null);
-    setStatusMessage(`Reading ${file.name}...`);
+    setStatusMessage(
+      files.length === 1 ? `Reading ${files[0].name}...` : `Reading ${files.length} files...`,
+    );
 
     try {
-      const result = await parseContactsFile(file);
-      setSelectedFile(file);
-      setParsedFile(result);
-      setStatusMessage(`Loaded ${result.rows.length} rows from ${result.sheetName}.`);
+      const results = await Promise.allSettled(files.map((file) => parseContactsFile(file)));
+      const successfulParses = results.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : [],
+      );
+      const failedParses = results.flatMap((result, index) =>
+        result.status === 'rejected'
+          ? [
+              `${files[index].name}: ${
+                result.reason instanceof Error ? result.reason.message : 'Failed to read file.'
+              }`,
+            ]
+          : [],
+      );
+
+      if (successfulParses.length === 0) {
+        setStatusMessage('Ready for upload.');
+        setErrorMessage(failedParses.join(' '));
+        return;
+      }
+
+      setParsedFiles((currentFiles) => [...currentFiles, ...successfulParses]);
+      const totalLoadedRows = successfulParses.reduce((sum, file) => sum + file.rows.length, 0);
+      const statusParts = [
+        `Added ${successfulParses.length} file${successfulParses.length === 1 ? '' : 's'}`,
+        `${totalLoadedRows} row${totalLoadedRows === 1 ? '' : 's'} loaded`,
+      ];
+
+      if (failedParses.length > 0) {
+        setErrorMessage(failedParses.join(' '));
+      }
+
+      setStatusMessage(statusParts.join(' • '));
     } catch (error) {
-      setSelectedFile(null);
-      setParsedFile(null);
       setStatusMessage('Ready for upload.');
       setErrorMessage(error instanceof Error ? error.message : 'Failed to read the uploaded file.');
     } finally {
@@ -108,9 +144,9 @@ const App = () => {
   };
 
   const handleInputChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      await handleFile(file);
+    const files = Array.from(event.target.files ?? []);
+    if (files.length > 0) {
+      await handleFiles(files);
     }
 
     event.target.value = '';
@@ -118,9 +154,9 @@ const App = () => {
 
   const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      await handleFile(file);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      await handleFiles(files);
     }
   };
 
@@ -129,8 +165,8 @@ const App = () => {
   };
 
   const runProcessing = () => {
-    if (!parsedFile || !detectedColumns) {
-      setErrorMessage('Upload a file before processing.');
+    if (!mergedUploadSession || !detectedColumns) {
+      setErrorMessage('Upload at least one file before processing.');
       return;
     }
 
@@ -144,11 +180,11 @@ const App = () => {
     setStatusMessage('Processing contacts...');
 
     try {
-      const result = processContacts(parsedFile.rows, detectedColumns, {
+      const result = processContacts(mergedUploadSession.rows, detectedColumns, {
         defaultCountry,
         groupSize,
         includeInvalidInGroups,
-        sourceFileName: parsedFile.fileName,
+        sourceFileName: mergedUploadSession.fileName,
       });
 
       setProcessingResult(result);
@@ -163,7 +199,7 @@ const App = () => {
   };
 
   const handleExport = async () => {
-    if (!processingResult || !selectedFile) {
+    if (!processingResult || !mergedUploadSession) {
       setErrorMessage('Process the file before exporting.');
       return;
     }
@@ -174,7 +210,7 @@ const App = () => {
     }
 
     try {
-      await exportProcessedWorkbook(processingResult, selectedFile.name, enabledOutputColumns);
+      await exportProcessedWorkbook(processingResult, mergedUploadSession.fileName, enabledOutputColumns);
       setStatusMessage('Excel export created successfully.');
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Export failed.');
@@ -182,8 +218,7 @@ const App = () => {
   };
 
   const resetAll = () => {
-    setSelectedFile(null);
-    setParsedFile(null);
+    setParsedFiles([]);
     setProcessingResult(null);
     setDefaultCountry(DEFAULT_COUNTRY);
     setGroupSize(DEFAULT_GROUP_SIZE);
@@ -279,7 +314,7 @@ const App = () => {
       <main className="layout">
         <section className="panel upload-panel">
           <div
-            className={`dropzone ${parsedFile ? 'is-loaded' : ''}`}
+            className={`dropzone ${mergedUploadSession ? 'is-loaded' : ''}`}
             onDragOver={(event) => event.preventDefault()}
             onDrop={handleDrop}
           >
@@ -287,24 +322,31 @@ const App = () => {
               accept={SUPPORTED_EXTENSIONS.join(',')}
               className="file-input"
               id="contacts-file"
+              multiple
               ref={fileInputRef}
               onChange={handleInputChange}
               type="file"
             />
-            {parsedFile ? (
+            {mergedUploadSession ? (
               <div className="dropzone-label dropzone-label-loaded">
-                <span className="upload-badge">File added successfully</span>
-                <strong>{parsedFile.fileName}</strong>
+                <span className="upload-badge">
+                  {mergedUploadSession.sourceFiles.length} file{mergedUploadSession.sourceFiles.length === 1 ? '' : 's'} loaded
+                </span>
+                <strong>
+                  {mergedUploadSession.sourceFiles.length === 1
+                    ? mergedUploadSession.sourceFiles[0].fileName
+                    : `${mergedUploadSession.sourceFiles.length} files ready to merge`}
+                </strong>
                 <span className="subtle">
-                  {parsedFile.rows.length} rows loaded from {parsedFile.sheetName}
+                  {mergedUploadSession.totalSourceRows} source rows, {mergedUploadSession.mergedRowCount} merged rows
                 </span>
                 <button className="ghost-button" onClick={openFilePicker} type="button">
-                  Choose a different file
+                  Add more files
                 </button>
               </div>
             ) : (
               <label className="dropzone-label" htmlFor="contacts-file">
-                <span>Drop an Excel or CSV file here</span>
+                <span>Drop Excel or CSV files here</span>
                 <span className="subtle">or click to browse: {SUPPORTED_EXTENSIONS.join(', ')}</span>
               </label>
             )}
@@ -346,7 +388,7 @@ const App = () => {
           </label>
 
           <div className="actions">
-            <button disabled={!parsedFile || isParsing || isProcessing} onClick={runProcessing} type="button">
+            <button disabled={!mergedUploadSession || isParsing || isProcessing} onClick={runProcessing} type="button">
               {isProcessing ? 'Processing...' : 'Process'}
             </button>
             <button
@@ -371,15 +413,31 @@ const App = () => {
 
         <section className="panel">
           <h2>Detection Preview</h2>
-          {parsedFile && detectedColumns ? (
+          {mergedUploadSession && detectedColumns ? (
             <div className="summary-grid">
               <div>
-                <span className="metric-label">File</span>
-                <strong>{parsedFile.fileName}</strong>
+                <span className="metric-label">Files</span>
+                <strong>{mergedUploadSession.sourceFiles.length}</strong>
               </div>
               <div>
-                <span className="metric-label">Detected Rows</span>
-                <strong>{parsedFile.rows.length}</strong>
+                <span className="metric-label">Source Rows</span>
+                <strong>{mergedUploadSession.totalSourceRows}</strong>
+              </div>
+              <div>
+                <span className="metric-label">Rows Before Dedup</span>
+                <strong>{mergedUploadSession.totalExpandedRows}</strong>
+              </div>
+              <div>
+                <span className="metric-label">Merged Rows</span>
+                <strong>{mergedUploadSession.mergedRowCount}</strong>
+              </div>
+              <div>
+                <span className="metric-label">Duplicates Merged</span>
+                <strong>{mergedUploadSession.deduplicatedRowCount}</strong>
+              </div>
+              <div>
+                <span className="metric-label">Missing Phone Rows</span>
+                <strong>{mergedUploadSession.missingPhoneRowCount}</strong>
               </div>
               <div>
                 <span className="metric-label">Name Column</span>
@@ -411,7 +469,7 @@ const App = () => {
               </div>
             </div>
           ) : (
-            <p className="empty-state">Upload a file to inspect column detection and row counts.</p>
+            <p className="empty-state">Upload one or more files to inspect column detection and merge counts.</p>
           )}
 
           <h2>Processing Summary</h2>
@@ -454,7 +512,7 @@ const App = () => {
             <div>
               <h3>Output Columns</h3>
               <p>
-                Group sheets and preview use these selections. Summary stays fixed.
+                Group sheets and preview use these selections. Columns export in the same order shown here, reading left to right and then top to bottom. Summary stays fixed.
               </p>
             </div>
             <strong>

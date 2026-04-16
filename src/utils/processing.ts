@@ -93,7 +93,7 @@ const buildRowsForContact = (
         phoneColumn: '',
         groupName: '',
         groupIndex: null,
-        originalFileName: options.sourceFileName,
+        originalFileName: (row['Original File Name'] ?? '').trim() || options.sourceFileName,
         processingTimestamp,
       },
     ];
@@ -125,7 +125,7 @@ const buildRowsForContact = (
       phoneColumn,
       groupName: '',
       groupIndex: null,
-      originalFileName: options.sourceFileName,
+      originalFileName: (row['Original File Name'] ?? '').trim() || options.sourceFileName,
       processingTimestamp,
     };
   });

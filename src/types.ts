@@ -9,6 +9,25 @@ export type FileParseResult = {
   rows: RawRow[];
 };
 
+export type ParsedFileSummary = {
+  fileName: string;
+  sheetName: string;
+  rowCount: number;
+};
+
+export type MergedUploadSession = {
+  fileName: string;
+  sheetName: string;
+  headers: string[];
+  rows: RawRow[];
+  sourceFiles: ParsedFileSummary[];
+  totalSourceRows: number;
+  totalExpandedRows: number;
+  mergedRowCount: number;
+  deduplicatedRowCount: number;
+  missingPhoneRowCount: number;
+};
+
 export type ColumnDetection = {
   nameColumn?: string;
   namePrefixColumn?: string;
